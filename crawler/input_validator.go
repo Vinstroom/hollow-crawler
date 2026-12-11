@@ -1,4 +1,3 @@
-// Package crawler providesrobust concurrent ...
 package crawler
 
 import (
@@ -11,40 +10,103 @@ import (
 // ErrInvalidURL is returned when the input URL is invalid.
 var ErrInvalidURL = errors.New("invalid URL")
 
-// ValidateInput validates the given URL and optional parameters.
-func ValidateInput(u string, userAgent string, proxyURL string) error {
-	_, err := url.ParseRequestURI(u)
+// inputValidationState represents the state of the input validation process.
+type inputValidationState int
+
+const (
+	waitingForURL inputValidationState = iota
+	validatingURL
+	waitingForUserAgent
+	validatingUserAgent
+	waitingForProxyURL
+	validatingProxyURL
+	done
+)
+
+type inputValidator struct {
+	state           inputValidationState
+	url, userAgent, proxyURL string
+	err              error
+}
+
+// ValidateInput uses a state machine to validate the given URL, user agent, and proxy URL.
+func ValidateInput(u, userAgent, proxyURL string) error {
+	validating := &inputValidator{url: u, state: waitingForURL}
+	for validating.state != done {
+		switch validating.state {
+		case waitingForURL:
+			if validating.url == "" {
+				validating.err = errors.New("empty URL")
+			} else {
+				validating.state = validatingURL
+			}
+		case validatingURL:
+			_, validating.err = validateURL(validating.url)
+			if validating.err == nil {
+				validating.state = waitingForUserAgent
+			}
+		case waitingForUserAgent:
+			if validating.userAgent == "" {
+				validating.err = errors.New("empty user agent")
+			} else {
+				validating.state = validatingUserAgent
+			}
+		case validatingUserAgent:
+			validating.err = validateUserAgent(validating.userAgent)
+			if validating.err == nil {
+				validating.state = waitingForProxyURL
+			}
+		case waitingForProxyURL:
+			if validating.proxyURL == "" || validating.proxyURL == proxyURL {
+				validating.state = done
+			} else {
+				validating.state = validatingProxyURL
+			}
+		case validatingProxyURL:
+			_, validating.err = validateProxyURL(validating.proxyURL)
+			if validating.err == nil {
+				validating.state = done
+			}
+		}
+	}
+	return validating.err
+}
+
+func validateURL(u string) (*url.URL, error) {
+	parsedURL, err := url.ParseRequestURI(u)
 	if err != nil {
-		return ErrInvalidURL
+		return nil, ErrInvalidURL
 	}
-
-	if userAgent == "" {
-		return errors.New("empty user agent")
+	if parsedURL.Scheme == "" {
+		return nil, ErrInvalidURL
 	}
-patterns := []struct {
-	re  *regexp.Regexp
-	err error
-}{
-	{regexp.MustCompile(`^\S+\s* problém$`), errors.New("user agent contains non-ASCII characters")},
-	{regexp.MustCompile(`^\.+$`), errors.New("user agent contains only dots")},
+	return parsedURL, nil
 }
 
-for _, p := range patterns {
-	if p.re.MatchString(userAgent) {
-		return p.err
+func validateUserAgent(userAgent string) error {
+	patterns := []struct {
+		re  *regexp.Regexp
+		err error
+	}{
+		{regexp.MustCompile(`^\S+\s* problém$`), errors.New("user agent contains non-ASCII characters")},
+		{regexp.MustCompile(`^\.+$`), errors.New("user agent contains only dots")},
+		{regexp.MustCompile(`\s`), errors.New("user agent contains whitespace")},
 	}
+	for _, p := range patterns {
+		if p.re.MatchString(userAgent) {
+			return p.err
+		}
+	}
+	return nil
 }
 
-if proxyURL != "" {
-	_, err := url.ParseRequestURI(proxyURL)
+func validateProxyURL(proxyURL string) (*url.URL, error) {
+	parsedURL, err := url.ParseRequestURI(proxyURL)
 	if err != nil {
-		return errors.New("invalid proxy URL")
+		return nil, errors.New("invalid proxy URL")
 	}
-
-	if !strings.HasPrefix(proxyURL, "http://") && !strings.HasPrefix(proxyURL, "https://") {
-		return errors.New("proxy URL does not start with 'http://' or 'https://'")
+	if parsedURL.Scheme == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		return nil, errors.New("proxy URL does not start with 'http://' or 'https://'")
 	}
-}
-
-return nil
+	return parsedURL, nil
 }
