@@ -1,0 +1,1 @@
+2. **Persistent caching (dedup_cache.go)**: For long-running crawls, `hollow-crawler` uses a persistent cache (like Redis or SQLite) to store visited URLs. This ensures data is preserved across restarts and prevents duplicates even across multiple crawler instances.
