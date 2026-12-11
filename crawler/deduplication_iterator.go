@@ -3,20 +3,16 @@ package crawler
 import (
 	"context"
 	"hash/fnv"
-	"sync"
 	"time"
 
-	"github.com/urfave/cli/v2"
 	"golang.org/x/time/rate"
 )
 
-// DeduplicationIterator is a self-contained iterator utility for deduplication pipeline.
 type DeduplicationIterator struct {
 	dedupCache *DedupCache
 	ch         chan *ExtractedContent
 	ctx        context.Context
-	mu         sync.Mutex
-	rateLimiter *rate.Limiter
+	rateTicker *time.Ticker
 	backoff    time.Duration
 	closed     bool
 }
@@ -27,60 +23,59 @@ func NewDeduplicationIterator(dedupCache *DedupCache, ctx context.Context, rateL
 		dedupCache: dedupCache,
 		ch:         make(chan *ExtractedContent),
 		ctx:        ctx,
-		rateLimiter: rate.NewLimiter(rate.Every(rateLimit), 1),
+		rateTicker: time.NewTicker(rateLimit),
 		backoff:    backoff,
 	}
 }
 
 // Next returns the next extracted content if available, nil if exhausted or rate limited.
 func (di *DeduplicationIterator) Next() *ExtractedContent {
-	select {
-	case <-di.ctx.Done():
+	if di.isDone() {
 		return nil
-	default:
-		if !di.rateLimiter.Allow() {
-			time.Sleep(di.backoff)
-			return nil
-		}
+	}
+
+	<-di.rateTicker.C // Wait for the next tick
+	time.Sleep(di.backoff) // Apply backoff if needed
+
+	select {
+	case di.ch <- struct{}{}:
 		select {
-		case di.ch <- struct{}{}:
-			select {
-			case res := <-di.ch:
-				return res
-			case <-di.ctx.Done():
-				return nil
-			}
+		case res := <-di.ch:
+			return res
 		case <-di.ctx.Done():
 			return nil
 		}
+	default:
+		<-di.ctx.Done()
+		return nil
 	}
 }
 
-// Close stops the iterator and cleans up resources.
+// Close stops the iterator, cleans up resources, and stops the rate ticker.
 func (di *DeduplicationIterator) Close() {
-	di.mu.Lock()
-	defer di.mu.Unlock()
-	if !di.closed {
-		close(di.ch)
-		di.closed = true
-	}
+	di.rateTicker.Stop()
+	close(di.ch)
 }
 
-// ExtractContent takes an extracted content, adds it to the deduplication cache, and limits the rate of addition.
+// ExtractContent takes an extracted content, adds it to the deduplication cache, and limits the rate of addition using rateTicker.
 func (di *DeduplicationIterator) ExtractContent(content *ExtractedContent) {
 	hash := fnv.New32()
 	hash.Write([]byte(content.URL))
 	cacheKey := hash.Sum32()
 
-	di.mu.Lock()
-	defer di.mu.Unlock()
-
-	if !di.rateLimiter.Allow() {
-		time.Sleep(di.backoff)
-		return
-	}
+	<-di.rateTicker.C // Wait for the next tick
+	time.Sleep(di.backoff) // Apply backoff if needed
 
 	di.dedupCache.Set(cacheKey, content)
-
 	di.ch <- content
+}
+
+// isDone checks if the context is done or the channel is closed.
+func (di *DeduplicationIterator) isDone() bool {
+	select {
+	case <-di.ctx.Done():
+		return true
+	default:
+		return false
+	}
 }
