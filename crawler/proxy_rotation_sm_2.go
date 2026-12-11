@@ -1,8 +1,9 @@
-// Package crawler provides a state machine for proxy rotation.
+// Package crawler provides a state machine for proxy rotation and improved HTML extraction helpers.
 package crawler
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -53,4 +54,9 @@ func (sm *ProxyRotationSM) GetCurrentState() ProxyState {
 // GetLastTransitionTime returns the time of the last state transition.
 func (sm *ProxyRotationSM) GetLastTransitionTime() time.Time {
 	return sm.transitionTime
+}
+
+// String returns a human-readable representation of the current state and last transition time.
+func (sm *ProxyRotationSM) String() string {
+	return fmt.Sprintf("Proxy rotation state: %s, Last transition: %s", sm.state, sm.transitionTime.Format(time.RFC3339))
 }
