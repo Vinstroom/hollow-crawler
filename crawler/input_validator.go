@@ -27,11 +27,13 @@ type inputValidator struct {
 	state           inputValidationState
 	url, userAgent, proxyURL string
 	err              error
+	userAgentPool    []string // New field for user-agent pool
+	userAgentIndex   int      // New field for user-agent pool index
 }
 
 // ValidateInput uses a state machine to validate the given URL, user agent, and proxy URL.
-func ValidateInput(u, userAgent, proxyURL string) error {
-	validating := &inputValidator{url: u, state: waitingForURL}
+func ValidateInput(u, proxyURL string, userAgentPool []string) error {
+	validating := &inputValidator{url: u, proxyURL: proxyURL, userAgentPool: userAgentPool, state: waitingForURL}
 	for validating.state != done {
 		switch validating.state {
 		case waitingForURL:
@@ -46,9 +48,14 @@ func ValidateInput(u, userAgent, proxyURL string) error {
 				validating.state = waitingForUserAgent
 			}
 		case waitingForUserAgent:
-			if validating.userAgent == "" {
-				validating.err = errors.New("empty user agent")
+			if len(validating.userAgentPool) == 0 {
+				validating.err = errors.New("empty user agent pool")
 			} else {
+				if validating.userAgentIndex >= len(validating.userAgentPool) {
+					validating.userAgentIndex = 0 // Reset index if out of bounds
+				}
+				validating.userAgent = validating.userAgentPool[validating.userAgentIndex]
+				validating.userAgentIndex++ // Increment index for next iteration
 				validating.state = validatingUserAgent
 			}
 		case validatingUserAgent:
