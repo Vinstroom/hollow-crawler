@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/bsm/speedy"
 )
 
 const (
@@ -13,8 +15,8 @@ const (
 )
 
 type Cache interface {
-	Set(key string, value interface{}, expiration time.Duration) error
-	Get(key string) (value interface{}, found bool, err error)
+	Set(key string, value interface{}, expiration time.Duration, score int) error
+	Get(key string) (value interface{}, found bool, score int, err error)
 	Delete(key string) error
 }
 
@@ -23,45 +25,57 @@ var ErrCacheEntryExpiredOrNotFound = errors.New("cache entry expired or not foun
 type cacheEntry struct {
 	Value      interface{}
 	Expiration time.Time
-	Score      int // Add deduplication score to cache entry
+	Score      int // Store deduplication score
 }
 
 // Cache implements the Cache interface.
-type cache struct {
-	entries sync.Map
+type Cache struct {
+	client *speedy.Client // Use speedy as a lightweight, distributed cache
+}
+
+// NewCache creates a new Cache instance with the given Redis connection string.
+func NewCache(redisConn string) (*Cache, error) {
+	client, err := speedy.NewClient(redisConn)
+	if err != nil {
+		return nil, err
+	}
+	return &Cache{client: client}, nil
 }
 
 // Set adds an entry to the cache with the given key, value, and expiration time.
-func (c *cache) Set(key string, value interface{}, expiration time.Duration, score int) error {
+func (c *Cache) Set(key string, value interface{}, expiration time.Duration, score int) error {
 	if expiration <= 0 {
 		expiration = CacheExpiration
 	}
-	c.entries.Store(key, &cacheEntry{
-		Value:      value,
-		Expiration: time.Now().Add(expiration),
-		Score:      score, // Store deduplication score
-	})
-	return nil
+	err := c.client.Set(key, value, expiration/2*time.Second).Err()
+	if err != nil {
+		return err
+	}
+	return c.client.Set(key+":score", score, expiration/2*time.Second).Err()
 }
 
 // Get retrieves an entry from the cache with the given key.
-func (c *cache) Get(key string) (value interface{}, found bool, score int, err error) {
-	if entry, loaded := c.entries.Load(key); loaded {
-		cacheEntry := entry.(*cacheEntry)
-		if time.Now().After(cacheEntry.Expiration) {
-			c.entries.Delete(key)
+func (c *Cache) Get(key string) (value interface{}, found bool, score int, err error) {
+	err = c.client.Get(key, &value)
+	if err != nil {
+		if err == speedy.ErrNotFound {
 			err = ErrCacheEntryExpiredOrNotFound
-		} else {
-			value = cacheEntry.Value
-			found = true
-			score = cacheEntry.Score // Return deduplication score
 		}
+		return
+	}
+	found = true
+	err = c.client.Get(key+":score", &score)
+	if err != nil && err != speedy.ErrNotFound {
+		return
 	}
 	return
 }
 
 // Delete removes an entry from the cache with the given key.
-func (c *cache) Delete(key string) error {
-	c.entries.Delete(key)
-	return nil
+func (c *Cache) Delete(key string) error {
+	err := c.client.Delete(key)
+	if err != nil {
+		return err
+	}
+	return c.client.Delete(key + ":score")
 }
